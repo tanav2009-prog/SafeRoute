@@ -78,13 +78,17 @@ function initializeMap() {
   directions = new google.maps.DirectionsService();
   traffic = new google.maps.TrafficLayer();
   traffic.setMap(map);
-  for (const input of [originInput, destinationInput]) {
-    const autocomplete = new google.maps.places.Autocomplete(input, { fields: ['formatted_address', 'name'] });
-    autocomplete.addListener('place_changed', () => {
-      const place = autocomplete.getPlace();
-      input.value = place.formatted_address || place.name || input.value;
-      if (input === originInput) useLocationAsOrigin = false;
-    });
+  try {
+    for (const input of [originInput, destinationInput]) {
+      const autocomplete = new google.maps.places.Autocomplete(input, { fields: ['formatted_address', 'name'] });
+      autocomplete.addListener('place_changed', () => {
+        const place = autocomplete.getPlace();
+        input.value = place.formatted_address || place.name || input.value;
+        if (input === originInput) useLocationAsOrigin = false;
+      });
+    }
+  } catch {
+    showStatus('Address suggestions are unavailable. You can still enter addresses manually.');
   }
   mapMessage.hidden = true;
 }

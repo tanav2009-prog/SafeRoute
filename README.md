@@ -4,7 +4,7 @@ SafeRoute is a beginner-friendly web app for comparing Google Maps route alterna
 
 ## Get started
 
-1. Install [Node.js](https://nodejs.org/) 20.12 or newer.
+1. Install [Node.js](https://nodejs.org/) 22.9 or newer.
 2. In [Google Cloud Console](https://console.cloud.google.com/), create or select a project and enable billing.
 3. Enable **Maps JavaScript API**, **Directions API**, and **Places API**. Enable **Geocoding API** if you add geocoding features.
 4. Create a browser API key. Under **Application restrictions**, select **Websites** and add your exact development and production HTTP referrers (for example `http://localhost:3000/*`). Under **API restrictions**, allow only the APIs your application uses. Key restrictions and quotas help limit unauthorized use and costs.
@@ -23,7 +23,7 @@ Choose **Use my location** and explicitly allow browser location permission to s
 
 **This is a demo, not a safety assessment or an emergency service.** No crime, lighting, incident, road-condition, or other real-world safety data is connected. The “Safest (demo)” option simply selects the route with the fewest navigation steps. “Balanced” gives equal weight to normalized travel time and number of steps. These are illustrative complexity heuristics, not safety scores; they can recommend a route that is less safe. Always check local conditions and use your own judgment. Safety is never guaranteed.
 
-The server does not store location or route history. Your location stays in the browser until you request a route using it, at which point it is sent to Google Maps. The map, autocomplete, route requests, and traffic layer communicate with Google; see [Google's privacy policy](https://policies.google.com/privacy). Google Fonts may also receive your IP address. This app does not share trips, contact emergency services, or monitor whether you arrive.
+The server does not store location or route history. Your location stays in the browser until you request a route using it, at which point it is sent to Google Maps. The map, autocomplete, route requests, and traffic layer communicate with Google; see [Google's privacy policy](https://policies.google.com/privacy). This app does not share trips, contact emergency services, or monitor whether you arrive.
 
 ## Project structure
 

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Compare route options and follow your trip with SafeRoute.">
+  <meta name="theme-color" content="#122a36">
+  <title>SafeRoute | Navigate with confidence</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/scoring.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="header">
+    <a class="brand" href="/" aria-label="SafeRoute home"><span class="brand-icon">↗</span> safe<span>route</span><b>.</b></a>
+    <nav aria-label="Main navigation">
+      <a href="#how">How it works</a>
+      <a href="#about">About</a>
+      <a class="nav-cta" href="#planner">Plan a route <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="hero-content">
+        <p class="eyebrow"><span class="dot"></span> A SMARTER WAY TO GET THERE</p>
+        <h1>The journey matters <em>as much as</em> the destination.</h1>
+        <p class="hero-copy">Not just the fastest way there, the safest way there. Explore your options and travel with a little more confidence.</p>
+        <div class="hero-actions"><a class="button button-dark" href="#planner">Explore routes <span>↗</span></a><a class="text-link" href="#how">See how it works <span>↓</span></a></div>
+        <div class="hero-note"><span class="note-icon">✳</span> Built for the moments between here and there.</div>
+      </div>
+      <div class="hero-art" aria-hidden="true">
+        <div class="art-grid"></div><div class="art-route route-one"></div><div class="art-route route-two"></div>
+        <div class="art-pin pin-a">A</div><div class="art-pin pin-b">B</div>
+        <div class="art-card"><span class="card-icon">✦</span><div><strong>More than one way</strong><small>Find the route that fits you.</small></div></div>
+        <div class="art-label">YOUR NEXT ADVENTURE <span>↗</span></div>
+      </div>
+    </section>
+
+    <section class="planner-section" id="planner">
+      <div class="section-heading"><div><p class="eyebrow">YOUR ROUTE, YOUR CHOICE</p><h2>Let's get you there<span>.</span></h2><p>Compare available routes and choose what works for you.</p></div><div class="heading-mark" aria-hidden="true">↗</div></div>
+      <div class="planner">
+        <div class="panel">
+          <div class="panel-heading"><div><p class="eyebrow">TRIP PLANNER</p><h3>Where to?</h3></div><span class="panel-symbol" aria-hidden="true">⌁</span></div>
+          <form id="route-form">
+            <label for="origin">Starting point</label>
+            <div class="input-wrap"><span class="input-dot start-dot"></span><input id="origin" placeholder="Enter a starting location" autocomplete="off" required></div>
+            <button type="button" class="location-button" id="use-location">◎ &nbsp;Use my location</button>
+            <label for="destination">Destination</label>
+            <div class="input-wrap"><span class="input-dot end-dot"></span><input id="destination" placeholder="Where are you going?" autocomplete="off" required></div>
+            <label for="mode">Travel mode</label>
+            <select id="mode"><option value="DRIVING">Driving</option><option value="WALKING">Walking</option><option value="BICYCLING">Bicycling</option><option value="TRANSIT">Transit</option></select>
+            <button class="button button-green" id="find-routes" type="submit">Find my routes <span>↗</span></button>
+          </form>
+          <p class="status" id="status" role="status" aria-live="polite">Enter two locations to get started.</p>
+          <div id="route-results" hidden>
+            <div class="results-heading"><h3>Your options</h3><span>SELECT A ROUTE</span></div>
+            <div id="route-options" class="route-options"></div>
+            <p class="demo-note"><strong>Safety data is not connected.</strong> “Safest” is a demo based only on fewer navigation steps, not actual safety. Never rely on it for personal safety.</p>
+            <details><summary>View route directions</summary><ol id="steps"></ol></details>
+          </div>
+        </div>
+        <div class="map-area">
+          <div id="map" aria-label="Interactive Google map"></div>
+          <div id="map-message" class="map-message"><div class="loader"></div><strong>Getting the map ready</strong><p>We'll be on our way in a moment.</p></div>
+          <div class="map-controls"><label><input id="traffic" type="checkbox" checked> Live traffic</label><button id="follow" type="button" aria-pressed="false">◎ Follow me</button></div>
+          <div class="map-caption"><span class="dot"></span> MADE FOR THE JOURNEY</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="how-section" id="how">
+      <div class="section-heading"><div><p class="eyebrow">A LITTLE MORE PEACE OF MIND</p><h2>A better way from A to B<span>.</span></h2><p>Three simple steps. One more thoughtful journey.</p></div></div>
+      <div class="steps-grid">
+        <article><span class="step-number">01 / PLAN</span><div class="step-icon">⌖</div><h3>Pick your places</h3><p>Tell us where you're starting and where you'd like to go.</p></article>
+        <article><span class="step-number">02 / COMPARE</span><div class="step-icon">⌁</div><h3>Explore your options</h3><p>Compare travel times and route complexity side by side.</p></article>
+        <article><span class="step-number">03 / GO</span><div class="step-icon">↗</div><h3>Take the next step</h3><p>Follow your location on the map with your permission.</p></article>
+      </div>
+    </section>
+    <section class="about" id="about"><div><p class="eyebrow">A NOTE FROM SAFEROUTE</p><h2>Travel informed.<br><em>Stay aware.</em></h2></div><div><p>SafeRoute helps you explore different ways to reach your destination. This early demo does not include verified crime, lighting, or incident data.</p><p>Routes and traffic are provided by Google Maps and may change. Always use your judgment, check local conditions, and follow official guidance.</p><a class="text-link" href="#planner">Start planning <span>↗</span></a></div></section>
+  </main>
+  <footer><a class="brand footer-brand" href="/">safe<span>route</span><b>.</b></a><p>Good journeys start with good choices.</p><div>© <span id="year"></span> SafeRoute <span class="footer-divider">/</span> Safety estimates are not guarantees.</div></footer>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "name": "saferoute",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A beginner-friendly route comparison app",
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20.12"
+  }
+}

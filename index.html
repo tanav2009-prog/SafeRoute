@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f7f3">
+  <title>SafeRoute — a little more confidence on the way</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#" aria-label="SafeRoute home"><span class="brand-icon">↗</span> SafeRoute<span class="brand-dot">.</span></a>
+    <span class="header-note"><span class="status-dot"></span> A smarter way to get there</span>
+    <a class="about-link" href="#about">How it works <span aria-hidden="true">↗</span></a>
+  </header>
+
+  <main class="layout">
+    <section class="sidebar" aria-labelledby="page-title">
+      <div class="intro">
+        <p class="eyebrow"><span class="tiny-line"></span> YOUR JOURNEY, YOUR CHOICE</p>
+        <h1 id="page-title">A better way<br>to <em>get there.</em></h1>
+        <p class="intro-copy">Compare U.S. routes, check the roads, and head out with a little more confidence.</p>
+      </div>
+
+      <form id="route-form" class="planner">
+        <div class="section-heading"><span>PLAN YOUR DRIVE</span><span class="step-number">01 / 02</span></div>
+        <div class="location-fields">
+          <div class="connector" aria-hidden="true"><span class="origin-dot"></span><span class="connector-line"></span><span class="destination-dot"></span></div>
+          <div class="autocomplete">
+            <label class="field"><span>STARTING POINT</span><input id="origin" type="text" placeholder="Enter a U.S. starting point" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="origin-suggestions" aria-describedby="origin-suggestion-status"></label>
+            <ul id="origin-suggestions" class="suggestions" role="listbox" aria-label="Starting point suggestions" hidden></ul>
+            <p id="origin-suggestion-status" class="suggestion-status" role="status" aria-live="polite"></p>
+            <p id="origin-accuracy" class="suggestion-status" role="status"></p>
+          </div>
+          <button type="button" class="location-button" id="location-button" aria-pressed="false">◎ <span>Use my location</span></button>
+          <div class="autocomplete">
+            <label class="field destination-field"><span>DESTINATION</span><input id="destination" type="text" placeholder="Enter a U.S. destination" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="destination-suggestions" aria-describedby="destination-suggestion-status" required></label>
+            <ul id="destination-suggestions" class="suggestions" role="listbox" aria-label="Destination suggestions" hidden></ul>
+            <p id="destination-suggestion-status" class="suggestion-status" role="status" aria-live="polite"></p>
+            <p id="destination-accuracy" class="suggestion-status" role="status"></p>
+          </div>
+        </div>
+        <button class="primary-button" id="find-button" type="submit"><span>Find routes</span><span aria-hidden="true">↗</span></button>
+        <p class="privacy-note">Your locations are sent to mapping services to find routes. <a href="#about">Learn more</a></p>
+      </form>
+
+      <section class="results" aria-labelledby="results-title">
+        <div class="section-heading"><span id="results-title">YOUR ROUTE OPTIONS</span><span class="step-number">02 / 02</span></div>
+        <div id="results-empty" class="empty-state"><span class="empty-icon">⌁</span><p>Your next route starts here.</p><span>Enter your trip details to see your options.</span></div>
+        <div id="route-list" class="route-list"></div>
+        <p id="results-note" class="results-note" hidden></p>
+        <button id="refresh-button" class="secondary-button" type="button" hidden>↻ Refresh routes</button>
+        <details id="directions" class="directions" hidden>
+          <summary>Turn-by-turn directions</summary>
+          <p>Preview your route before driving. Follow road signs and current conditions.</p>
+          <ol id="steps"></ol>
+        </details>
+      </section>
+
+      <div id="message" class="message" role="status" aria-live="polite"></div>
+      <section id="about" class="about">
+        <h2>Good to know</h2>
+        <p>Hazard comparisons use a small sample of community-mapped data, not verified safety ratings. Missing hazards do not mean a road is safe. Traffic is shown separately and is not included in route estimates.</p>
+        <p>Addresses and your location are sent to OpenStreetMap-based services. Complete U.S. addresses may also be sent to the U.S. Census Bureau. Map requests and your displayed location go to Google. <a href="README.md">Project details ↗</a></p>
+        <p>Routes and hazards © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a> · OSRM · Overpass</p>
+        <button id="remove-key" class="location-button" type="button" hidden>Remove saved map key</button>
+      </section>
+    </section>
+
+    <section class="map-section" aria-label="Route map">
+      <div id="map" class="map"></div>
+      <div id="map-placeholder" class="map-placeholder">
+        <div class="map-grid" aria-hidden="true"></div>
+        <div class="setup-card">
+          <span class="setup-icon">⌁</span>
+          <p class="eyebrow">LET'S GET YOU ON THE MAP</p>
+          <h2>Your journey starts here.</h2>
+          <p>Enter a Google Maps JavaScript API key to load your map. See the project README for setup instructions.</p>
+          <form id="key-form">
+            <label for="api-key">GOOGLE MAPS API KEY</label>
+            <input id="api-key" type="password" placeholder="Paste your browser-restricted key" required autocomplete="off">
+            <button type="submit" class="primary-button">Load map <span aria-hidden="true">↗</span></button>
+          </form>
+          <p class="key-note">Your browser saves this key on this device. Restrict it in Google Cloud; it is not secret.</p>
+        </div>
+      </div>
+      <div class="map-overlay map-top"><span class="live-dot"></span><span>LIVE TRAFFIC</span><span class="overlay-divider"></span><span id="tracking-status">LOCATION OFF</span></div>
+      <div class="map-overlay map-bottom"><span class="map-pin">✳</span><span>Made for the journey, not just the destination.</span></div>
+    </section>
+  </main>
+</body>
+</html>

@@ -45,6 +45,21 @@ class CensusEndpointTests(unittest.TestCase):
             self.request({"address": "100 Main St, Example, GA 30000"})
         self.assertEqual(error.exception.code, 502)
 
+    @patch("server.urlopen")
+    def test_returns_work_zone_feed(self, work_zones):
+        response = work_zones.return_value.__enter__.return_value
+        response.read.return_value = b'{"feed_info":{"update_date":"2026-01-01"},"features":[]}'
+        with urlopen(self.url.replace("/api/census", "/api/work-zones"), timeout=5) as result:
+            self.assertEqual(json.load(result)["features"], [])
+
+    @patch("server.urlopen")
+    def test_rejects_invalid_work_zone_feed(self, work_zones):
+        response = work_zones.return_value.__enter__.return_value
+        response.read.return_value = b'{"features":"invalid"}'
+        with self.assertRaises(HTTPError) as error:
+            urlopen(self.url.replace("/api/census", "/api/work-zones"), timeout=5)
+        self.assertEqual(error.exception.code, 502)
+
 
 if __name__ == "__main__":
     unittest.main()

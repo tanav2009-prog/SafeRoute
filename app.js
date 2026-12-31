@@ -6,6 +6,9 @@ const PHOTON = "https://photon.komoot.io/api/";
 const PHOTON_REVERSE = "https://photon.komoot.io/reverse";
 const OSRM = "https://router.project-osrm.org/route/v1/driving/";
 const OVERPASS = "https://overpass.private.coffee/api/interpreter";
+const SEATTLE_CRIME = "https://data.seattle.gov/resource/tazs-3rd5.json";
+const WEATHER = "https://api.open-meteo.com/v1/forecast";
+const WEATHER_ALERTS = "https://api.weather.gov/alerts/active";
 const US_COUNTRIES = new Set(["us", "as", "gu", "mp", "pr", "um", "vi"]);
 const US_REGIONS = new Set("AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC AS GU MP PR UM VI".split(" "));
 const US_REGION_NAMES = {
@@ -682,19 +685,174 @@ function chooseLabels(routes, counts) {
   if (counts && Math.max(...counts) > Math.min(...counts)) {
     const fewest = counts.reduce((best, count, index) =>
       count < counts[best] || (count === counts[best] && routes[index].duration < routes[best].duration) ? index : best, 0);
-    const minTime = Math.min(...routes.map((route) => route.duration));
-    const maxTime = Math.max(...routes.map((route) => route.duration));
-    const minCount = Math.min(...counts);
-    const maxCount = Math.max(...counts);
-    const scores = routes.map((route, index) =>
-      (maxTime === minTime ? 0 : (route.duration - minTime) / (maxTime - minTime)) * 0.5 +
-      (maxCount === minCount ? 0 : (counts[index] - minCount) / (maxCount - minCount)) * 0.5);
-    const balanced = scores.reduce((best, score, index) =>
-      score < scores[best] || (score === scores[best] && routes[index].duration < routes[best].duration) ? index : best, 0);
     labels[fewest].push("Fewer mapped hazards");
-    labels[balanced].push("Balanced");
   }
   return labels;
+}
+
+function distanceToSegment(point, a, b) {
+  const scale = Math.cos(point.lat * Math.PI / 180);
+  const ax = (a[0] - point.lng) * scale, ay = a[1] - point.lat;
+  const bx = (b[0] - point.lng) * scale, by = b[1] - point.lat;
+  const dx = bx - ax, dy = by - ay;
+  const length = dx * dx + dy * dy;
+  const t = length ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / length)) : 0;
+  return Math.hypot(ax + t * dx, ay + t * dy) * 111195;
+}
+
+function nearSamples(samples, geometry) {
+  if (!geometry || !Array.isArray(geometry.coordinates)) return false;
+  const lines = geometry.type === "Point" ? [[geometry.coordinates]]
+    : geometry.type === "LineString" ? [geometry.coordinates]
+      : geometry.type === "MultiLineString" ? geometry.coordinates : [];
+  return lines.some((line) => Array.isArray(line) && line.some((point, index) => {
+    if (!Array.isArray(point) || !Number.isFinite(point[0]) || !Number.isFinite(point[1])) return false;
+    const previous = line[index - 1];
+    return samples.some((sample) => index && Array.isArray(previous) &&
+      Number.isFinite(previous[0]) && Number.isFinite(previous[1])
+      ? distanceToSegment(sample, previous, point) <= SAMPLE_RADIUS
+      : distanceMeters(sample, { lng: point[0], lat: point[1] }) <= SAMPLE_RADIUS);
+  }));
+}
+
+async function loadRouteData(routes) {
+  const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 19);
+  const query = new URLSearchParams({
+    "$select": "offense_date,offense_category,latitude,longitude",
+    "$where": `offense_date >= "${since}"`,
+    "$order": "offense_date DESC",
+    "$limit": "10001",
+  });
+  const samples = routes.map((route) => sampleRoute(route.geometry.coordinates));
+  const points = samples.flat();
+  const weatherQuery = new URLSearchParams({
+    latitude: points.map((point) => point.lat.toFixed(5)).join(","),
+    longitude: points.map((point) => point.lng.toFixed(5)).join(","),
+    current: "temperature_2m,weather_code,wind_speed_10m",
+    temperature_unit: "fahrenheit",
+    wind_speed_unit: "mph",
+    timezone: "GMT",
+  });
+  const alertPoints = samples.map((routeSamples) =>
+    [routeSamples[0], routeSamples[Math.floor(routeSamples.length / 2)], routeSamples[routeSamples.length - 1]]);
+  const alertRequests = new Map();
+  alertPoints.flat().forEach((point) => {
+    const key = `${point.lat.toFixed(4)},${point.lng.toFixed(4)}`;
+    if (!alertRequests.has(key)) {
+      const params = new URLSearchParams({ point: key });
+      alertRequests.set(key, fetchJSON(`${WEATHER_ALERTS}?${params}`, {}, 20000));
+    }
+  });
+  const [sources, alerts] = await Promise.all([
+    Promise.allSettled([
+      fetchJSON("/api/work-zones", {}, 20000),
+      fetchJSON(`${SEATTLE_CRIME}?${query}`, {}, 20000),
+      fetchJSON(`${WEATHER}?${weatherQuery}`, {}, 20000),
+    ]),
+    Promise.allSettled([...alertRequests.values()]),
+  ]);
+  const [workZones, crime, weather] = sources;
+  const alertResults = new Map([...alertRequests.keys()].map((key, index) => [key, alerts[index]]));
+  return { workZones, crime, since: since.slice(0, 10), weather, alertPoints, alertResults };
+}
+
+function weatherDescription(code) {
+  const descriptions = {
+    0: "clear", 1: "mainly clear", 2: "partly cloudy", 3: "overcast",
+    45: "fog", 48: "freezing fog", 51: "light drizzle", 53: "drizzle", 55: "heavy drizzle",
+    56: "freezing drizzle", 57: "freezing drizzle", 61: "light rain", 63: "rain", 65: "heavy rain",
+    66: "freezing rain", 67: "heavy freezing rain", 71: "light snow", 73: "snow", 75: "heavy snow",
+    77: "snow grains", 80: "light rain showers", 81: "rain showers", 82: "heavy rain showers",
+    85: "snow showers", 86: "heavy snow showers", 95: "thunderstorm",
+    96: "thunderstorm with hail", 97: "heavy thunderstorm", 99: "thunderstorm with heavy hail",
+  };
+  return descriptions[code] || null;
+}
+
+function weatherLines(data, index) {
+  const lines = [];
+  const weather = data.weather.status === "fulfilled" && Array.isArray(data.weather.value)
+    ? data.weather.value.slice(index * SAMPLE_COUNT, (index + 1) * SAMPLE_COUNT) : [];
+  const valid = weather.filter((entry) => {
+    const current = entry?.current;
+    const time = Date.parse(`${current?.time}Z`);
+    return Number.isFinite(time) && Date.now() - time < 60 * 60 * 1000 &&
+      time <= Date.now() + 15 * 60 * 1000 && weatherDescription(current.weather_code) &&
+      Number.isFinite(current.temperature_2m) && Number.isFinite(current.wind_speed_10m);
+  });
+  if (valid.length) {
+    const descriptions = [...new Set(valid.map((entry) => weatherDescription(entry.current.weather_code)))];
+    const temperatures = valid.map((entry) => entry.current.temperature_2m);
+    const wind = Math.max(...valid.map((entry) => entry.current.wind_speed_10m));
+    const oldest = Math.min(...valid.map((entry) => Date.parse(`${entry.current.time}Z`)));
+    lines.push(`Current weather estimates at ${valid.length}/${SAMPLE_COUNT} samples: ${descriptions.join(", ")}; ${Math.round(Math.min(...temperatures))}–${Math.round(Math.max(...temperatures))} °F; wind up to ${Math.round(wind)} mph. Oldest estimate: ${new Date(oldest).toLocaleString()}.`);
+  } else {
+    lines.push("Current weather estimates: unavailable or stale.");
+  }
+  const results = data.alertPoints[index].map((point) =>
+    data.alertResults.get(`${point.lat.toFixed(4)},${point.lng.toFixed(4)}`));
+  const available = results.filter((result) =>
+    result?.status === "fulfilled" && Array.isArray(result.value?.features));
+  const alerts = new Map();
+  available.forEach((result) => result.value.features.forEach((feature) => {
+    const properties = feature.properties || {};
+    if (properties.event) alerts.set(feature.id || properties.id || `${properties.event}:${properties.expires}`, properties);
+  }));
+  const descriptions = [...alerts.values()].slice(0, 4).map((alert) =>
+    `${alert.event}${alert.expires && Number.isFinite(Date.parse(alert.expires)) ? ` (expires ${new Date(alert.expires).toLocaleString()})` : ""}`);
+  lines.push(available.length
+    ? `NWS alerts at start, midpoint and end: ${alerts.size}${descriptions.length ? ` — ${descriptions.join("; ")}` : ""}${available.length < 3 ? ` (${3 - available.length} point checks unavailable)` : ""}.`
+    : "NWS weather alerts: unavailable at all checked points.");
+  return lines;
+}
+
+function routeDataLines(route, data, index) {
+  const samples = sampleRoute(route.geometry.coordinates);
+  const nearWashington = samples.some((point) =>
+    point.lat >= 45.5 && point.lat <= 49.1 && point.lng >= -125 && point.lng <= -116.8);
+  const nearSeattle = samples.some((point) =>
+    point.lat >= 47.48 && point.lat <= 47.75 && point.lng >= -122.46 && point.lng <= -122.22);
+  const lines = [];
+  if (!nearWashington) {
+    lines.push("WA work zones: unavailable near these samples (Washington only).");
+  } else if (data.workZones.status === "fulfilled" && Array.isArray(data.workZones.value.features)) {
+    const feed = data.workZones.value;
+    const updated = Date.parse(feed.feed_info?.update_date);
+    if (Number.isFinite(updated) && Date.now() - updated < 48 * 60 * 60 * 1000 && updated <= Date.now() + 300000) {
+      const active = feed.features.filter((feature) =>
+        feature.properties?.event_status === "active" && nearSamples(samples, feature.geometry));
+      const descriptions = active.slice(0, 3).map((feature) =>
+        feature.properties?.core_details?.description || "No description provided");
+      lines.push(`WA state work zones near samples: ${active.length}${descriptions.length ? ` — ${descriptions.join("; ")}` : ""}. Feed updated ${new Date(updated).toLocaleString()}.`);
+    } else {
+      lines.push("WA work zones: unavailable (feed timestamp missing or stale).");
+    }
+  } else {
+    lines.push("WA work zones: unavailable.");
+  }
+  if (!nearSeattle) {
+    lines.push("Seattle police reports: unavailable near these samples (Seattle only).");
+  } else if (data.crime.status === "fulfilled" && Array.isArray(data.crime.value)) {
+    const incidents = data.crime.value;
+    const matches = incidents.filter((incident) => {
+      const lat = Number(incident.latitude), lng = Number(incident.longitude);
+      return incident.latitude && incident.longitude && Number.isFinite(lat) && Number.isFinite(lng) &&
+        samples.some((sample) => distanceMeters(sample, { lat, lng }) <= SAMPLE_RADIUS);
+    });
+    const categories = new Map();
+    matches.forEach((incident) => {
+      const category = incident.offense_category || "Unspecified category";
+      categories.set(category, (categories.get(category) || 0) + 1);
+    });
+    const summary = [...categories.entries()].sort((a, b) => b[1] - a[1])
+      .slice(0, 3).map(([category, count]) => `${category}: ${count}`).join("; ");
+    lines.push(`Seattle police offense records near samples since ${data.since}: ${matches.length}${incidents.length >= 10001 ? " (partial: result limit reached)" : ""}${summary ? ` — ${summary}` : ""}. Coverage of this route is not verified.`);
+  } else {
+    lines.push("Seattle police reports: unavailable.");
+  }
+  lines.push("Crash history: unavailable.");
+  lines.push(...weatherLines(data, index));
+  return lines;
 }
 
 function drawRoutes(routes) {
@@ -783,7 +941,7 @@ function renderDirections(route) {
   });
 }
 
-function renderRoutes(routes, counts) {
+function renderRoutes(routes, counts, routeData) {
   const labels = chooseLabels(routes, counts);
   const list = $("route-list");
   list.replaceChildren();
@@ -808,6 +966,16 @@ function renderRoutes(routes, counts) {
     hazards.textContent = counts ? `${counts[index]} sampled ${counts[index] === 1 ? "hazard" : "hazards"}` : "Hazards unavailable";
     bottom.append(details, hazards);
     button.append(top, bottom);
+    if (routeData) {
+      const evidence = document.createElement("div");
+      evidence.className = "route-data";
+      routeDataLines(route, routeData, index).forEach((text) => {
+        const line = document.createElement("div");
+        line.textContent = text;
+        evidence.append(line);
+      });
+      button.append(evidence);
+    }
     button.addEventListener("click", () => selectRoute(index));
     list.append(button);
   });
@@ -818,6 +986,10 @@ function renderRoutes(routes, counts) {
       ? "Counts cover only 12 sampled points per route. Fewer mapped hazards does not mean safer; data may be missing. Estimates exclude live traffic."
       : "Sampled hazard counts do not distinguish these routes. This is not evidence that any route is safe, so safety comparisons are unavailable. Estimates exclude live traffic."
     : "Hazard data could not be loaded; safety comparisons are unavailable. Estimates exclude live traffic.";
+  if (routeData) {
+    note.textContent += " Work zones and police records are checked only near the same 12 samples (within about 500 feet), not the entire route. Work zones cover Washington state roads; police reports cover Seattle only, not the rest of the route. Reports can be delayed, incomplete, or imprecise. No records does not mean safe, and the routing service may not avoid closures.";
+    note.textContent += " Weather is a current model estimate at sampled points, not a forecast for your arrival time. NWS alerts are checked only at three points and may miss flooding or other hazards between them. Conditions and alerts can change; refresh and consult official sources before traveling.";
+  }
   $("refresh-button").hidden = false;
   drawRoutes(routes);
 }
@@ -877,8 +1049,14 @@ async function findRoutes(isRefresh = false) {
       showMessage("Trip details changed. Find routes again to update the map.");
       return;
     }
+    showMessage("Routes found. Checking weather and local records...");
+    const routeData = await loadRouteData(routes);
+    if (requestVersion !== tripVersion) {
+      showMessage("Trip details changed. Find routes again to update the map.");
+      return;
+    }
     currentRoutes = routes;
-    renderRoutes(routes, counts);
+    renderRoutes(routes, counts, routeData);
     if (origin.approximate || destination.approximate) {
       $("results-note").textContent += " A U.S. Census address location is approximate; check the map.";
     }

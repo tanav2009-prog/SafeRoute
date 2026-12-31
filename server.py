@@ -8,12 +8,33 @@ from urllib.parse import urlencode
 from urllib.request import urlopen
 
 CENSUS_URL = "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress"
+WORK_ZONES_URL = "https://wzdx.wsdot.wa.gov/api/v4/WorkZoneFeed"
 PROJECT_DIR = Path(__file__).resolve().parent
 
 
 class SafeRouteHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(PROJECT_DIR), **kwargs)
+
+    def do_GET(self):
+        if self.path != "/api/work-zones":
+            super().do_GET()
+            return
+        try:
+            with urlopen(WORK_ZONES_URL, timeout=15) as response:
+                result = json.load(response)
+            if not isinstance(result.get("features"), list) or not isinstance(result.get("feed_info"), dict):
+                raise ValueError("Invalid work-zone response")
+        except (URLError, TimeoutError, ValueError, TypeError, AttributeError):
+            self.send_error(502, "Work-zone data unavailable")
+            return
+        data = json.dumps(result).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_POST(self):
         if self.path != "/api/census":

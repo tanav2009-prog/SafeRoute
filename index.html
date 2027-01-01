@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#f6f7f3">
   <title>SafeRoute — a little more confidence on the way</title>
   <link rel="stylesheet" href="styles.css">
-  <script src="app.js" defer></script>
+  <script type="module" src="app.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -24,23 +24,55 @@
       </div>
 
       <form id="route-form" class="planner">
-        <div class="section-heading"><span>PLAN YOUR DRIVE</span><span class="step-number">01 / 02</span></div>
+        <div class="section-heading"><span>PLAN YOUR DRIVE</span><button id="swap" type="button" class="text-action">⇅ Swap stops</button></div>
         <div class="location-fields">
           <div class="connector" aria-hidden="true"><span class="origin-dot"></span><span class="connector-line"></span><span class="destination-dot"></span></div>
           <div class="autocomplete">
-            <label class="field"><span>STARTING POINT</span><input id="origin" type="text" placeholder="Enter a U.S. starting point" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="origin-suggestions" aria-describedby="origin-suggestion-status"></label>
+            <label class="field"><span>STARTING POINT</span><input id="origin" type="text" placeholder="Business, landmark or address" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="origin-suggestions" aria-describedby="origin-suggestion-status"></label>
             <ul id="origin-suggestions" class="suggestions" role="listbox" aria-label="Starting point suggestions" hidden></ul>
             <p id="origin-suggestion-status" class="suggestion-status" role="status" aria-live="polite"></p>
             <p id="origin-accuracy" class="suggestion-status" role="status"></p>
           </div>
           <button type="button" class="location-button" id="location-button" aria-pressed="false">◎ <span>Use my location</span></button>
           <div class="autocomplete">
-            <label class="field destination-field"><span>DESTINATION</span><input id="destination" type="text" placeholder="Enter a U.S. destination" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="destination-suggestions" aria-describedby="destination-suggestion-status" required></label>
+            <label class="field destination-field"><span>DESTINATION</span><input id="destination" type="text" placeholder="Where to? Try a business name" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="destination-suggestions" aria-describedby="destination-suggestion-status" required></label>
             <ul id="destination-suggestions" class="suggestions" role="listbox" aria-label="Destination suggestions" hidden></ul>
             <p id="destination-suggestion-status" class="suggestion-status" role="status" aria-live="polite"></p>
             <p id="destination-accuracy" class="suggestion-status" role="status"></p>
           </div>
         </div>
+        <button id="bookmarks" class="text-action" type="button" aria-haspopup="dialog">☆ Saved places</button>
+        <div class="nearby" id="nearby" hidden>
+          <span id="search-area"></span>
+          <div>
+            <button type="button" data-search="Coffee">Coffee</button>
+            <button type="button" data-search="Gas">Gas</button>
+            <button type="button" data-search="Food">Food</button>
+            <button type="button" data-search="Groceries">Groceries</button>
+          </div>
+        </div>
+        <label class="priority">Compare routes by
+          <select id="priority">
+            <option value="balanced">Balanced · history, conditions &amp; time</option>
+            <option value="score">Highest safety score within a time limit</option>
+            <option value="history">Crash &amp; crime history · Atlanta &amp; Seattle</option>
+            <option value="crashes">Fewest nearby crashes · Southeast &amp; Seattle</option>
+            <option value="offenses">Fewest nearby offenses · Atlanta &amp; Seattle</option>
+            <option value="weather">Weather &amp; alerts</option>
+            <option value="turns">Fewest turns &amp; merges</option>
+            <option value="duration">Fastest</option>
+            <option value="distance">Shortest</option>
+          </select>
+        </label>
+        <fieldset id="budget" hidden>
+          <legend>Extra time over the fastest route</legend>
+          <div class="time-options">
+            <label><input type="radio" name="extra" value="5" checked>+5 min</label>
+            <label><input type="radio" name="extra" value="10">+10 min</label>
+            <label><input type="radio" name="extra" value="20">+20 min</label>
+            <label><input type="radio" name="extra" value="Infinity">Any</label>
+          </div>
+        </fieldset>
         <button class="primary-button" id="find-button" type="submit"><span>Find routes</span><span aria-hidden="true">↗</span></button>
         <p class="privacy-note">Your locations are sent to mapping services to find routes. <a href="#about">Learn more</a></p>
       </form>
@@ -48,8 +80,17 @@
       <section class="results" aria-labelledby="results-title">
         <div class="section-heading"><span id="results-title">YOUR ROUTE OPTIONS</span><span class="step-number">02 / 02</span></div>
         <div id="results-empty" class="empty-state"><span class="empty-icon">⌁</span><p>Your next route starts here.</p><span>Enter your trip details to see your options.</span></div>
+        <div id="ranking" role="status" hidden></div>
+        <details class="disclosure" id="compare" hidden>
+          <summary>Compare side by side</summary>
+          <div id="matrix"></div>
+        </details>
         <div id="route-list" class="route-list"></div>
-        <p id="results-note" class="results-note" hidden></p>
+        <details class="disclosure" id="method" hidden>
+          <summary>Scoring and data limits</summary>
+          <p id="weights"></p>
+          <p id="results-note" class="results-note"></p>
+        </details>
         <button id="refresh-button" class="secondary-button" type="button" hidden>↻ Refresh routes</button>
         <details id="directions" class="directions" hidden>
           <summary>Turn-by-turn directions</summary>
@@ -62,7 +103,7 @@
       <section id="about" class="about">
         <h2>Good to know</h2>
         <p>Hazard comparisons use a small sample of community-mapped data, not verified safety ratings. Missing hazards do not mean a road is safe. Traffic is shown separately and is not included in route estimates.</p>
-        <p>Addresses and your location are sent to OpenStreetMap-based services. Complete U.S. addresses may also be sent to the U.S. Census Bureau. Route sample coordinates are sent to Open-Meteo and the National Weather Service for weather. Map requests and your displayed location go to Google. <a href="README.md">Project details ↗</a></p>
+        <p>Place names, partial addresses and the nearby search center are sent to OpenStreetMap-based services. Complete U.S. addresses may also be sent to the U.S. Census Bureau. Sampled route coordinates and road node IDs are sent to Overpass for road details. Route sample coordinates are sent to Open-Meteo and the National Weather Service for weather. Map requests and your displayed location go to Google. <a href="README.md">Project details ↗</a></p>
         <p>Routes and hazards © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap contributors</a> · OSRM · Overpass</p>
         <button id="remove-key" class="location-button" type="button" hidden>Remove saved map key</button>
       </section>
@@ -82,12 +123,29 @@
             <input id="api-key" type="password" placeholder="Paste your browser-restricted key" required autocomplete="off">
             <button type="submit" class="primary-button">Load map <span aria-hidden="true">↗</span></button>
           </form>
-          <p class="key-note">Your browser saves this key on this device. Restrict it in Google Cloud; it is not secret.</p>
+          <p class="key-note">SafeRoute saves this key on this computer for all browsers using this local server. Restrict it in Google Cloud.</p>
         </div>
       </div>
-      <div class="map-overlay map-top"><span class="live-dot"></span><span>LIVE TRAFFIC</span><span class="overlay-divider"></span><span id="tracking-status">LOCATION OFF</span></div>
-      <div class="map-overlay map-bottom"><span class="map-pin">✳</span><span>Made for the journey, not just the destination.</span></div>
+      <div class="map-overlay map-top"><button id="traffic" type="button" aria-pressed="true" disabled><span class="live-dot"></span>Traffic</button><span class="overlay-divider"></span><span id="tracking-status">LOCATION OFF</span></div>
+      <button id="fit" class="map-overlay map-bottom" hidden>⤢ &nbsp; Show all routes</button>
     </section>
   </main>
+  <dialog id="places-dialog" aria-labelledby="bookmarks-title">
+    <header>
+      <h2 id="bookmarks-title">Saved places</h2>
+      <button type="button" class="text-action" id="close-places" aria-label="Close saved places">×</button>
+    </header>
+    <p>Type a saved name in either trip field to open it on the map. Bookmarks stay in this browser.</p>
+    <div id="saved-list"></div>
+    <form id="bookmark-form">
+      <label for="bookmark-source">Save a trip location</label>
+      <select id="bookmark-source"></select>
+      <p id="bookmark-address"></p>
+      <label for="bookmark-name">Bookmark name</label>
+      <input id="bookmark-name" required maxlength="60" placeholder="Home, Daily Eats…" autocomplete="off">
+      <button class="primary-button" type="submit">Save place</button>
+    </form>
+    <p id="bookmark-status" role="status"></p>
+  </dialog>
 </body>
 </html>

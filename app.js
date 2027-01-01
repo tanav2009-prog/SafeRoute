@@ -1,4 +1,10 @@
-"use strict";
+import { createBookmarks } from "./bookmarks.mjs";
+import { placeRequest, placeSuggestions } from "./places.mjs";
+import { driveSamples, matchRoads, roadProfile, roadTags, forecastProfile } from "./drive.mjs";
+import { loadSoutheast, southeastLines } from "./southeast.mjs";
+import { boundaryURL, loadCrashes, insideArea, localRecords, rank, names, safetyScores, scoreReason, differences } from "./evidence.mjs";
+import { fastestIndex, compareRoute, scoreChoice } from "./comparison.mjs";
+import { routeCorridor } from "./corridor.mjs";
 
 // These public services are intended for light, educational use.
 const NOMINATIM = "https://nominatim.openstreetmap.org/search";
@@ -62,6 +68,126 @@ let suggestionField = null;
 let suggestions = [];
 let activeSuggestion = -1;
 
+const bookmarks = createBookmarks();
+let bookmarkPin;
+let previewField;
+function clearBookmarkPin() {
+  bookmarkPin?.setMap(null);
+  bookmarkPin = null;
+  previewField = null;
+}
+
+function previewBookmark(field, item) {
+  clearBookmarkPin();
+  previewField = field;
+  $(field+"-accuracy").textContent = "★ "+item.name+" · "+item.label+
+    (item.point.approximate ? " · Approximate location" : "");
+  if (!map) return;
+  const position = {lat:item.point.lat,lng:item.point.lng};
+  bookmarkPin = new google.maps.Marker({map,position,title:item.name});
+  map.setCenter(position);
+  map.setZoom(16);
+}
+
+function useBookmark(field, item) {
+  if (field==="origin" && watchId!==null) stopTracking();
+  const input = $(field);
+  input.value = item.name;
+  input.dispatchEvent(new Event("input",{bubbles:true}));
+  input.focus();
+}
+
+function saveCandidate(field) {
+  if (field==="origin" && watchId!==null) {
+    if (!locationReady || !position) return null;
+    return {point:{...position},label:"GPS near "+$("origin").value};
+  }
+  const label = $(field).value.trim();
+  const existing = bookmarks.find(label);
+  if (existing) return existing;
+  const point = geocodeCache.get(label.toLowerCase());
+  return point && {label,point};
+}
+
+function renderBookmarks() {
+  const list = $("saved-list");
+  list.replaceChildren();
+  const items = bookmarks.matches("");
+  $("bookmarks").textContent = items.length ? "★ Saved places ("+items.length+")" : "☆ Saved places";
+  for (const item of items) {
+    const row = document.createElement("article");
+    const title = document.createElement("strong");
+    title.textContent = item.name;
+    const address = document.createElement("small");
+    address.textContent = item.label;
+    row.append(title,address);
+    for (const [field,label] of [["origin","Start here"],["destination","Go here"]]) {
+      const button = document.createElement("button");
+      button.className = "text-action";
+      button.textContent = label;
+      button.onclick = () => {
+        $("places-dialog").close();
+        useBookmark(field,item);
+      };
+      row.append(button);
+    }
+    const remove = document.createElement("button");
+    remove.className = "text-action";
+    remove.textContent = "Remove";
+    remove.onclick = () => {
+      if (!confirm("Remove “"+item.name+"” from saved places?")) return;
+      try {
+        const fields = ["origin","destination"].filter(field =>
+          !$(field).disabled && bookmarks.find($(field).value)===item);
+        if (previousOrigin && bookmarks.find(previousOrigin.value)===item) previousOrigin=null;
+        bookmarks.remove(item.name);
+        for (const field of fields) {
+          $(field).value="";
+          $(field).dispatchEvent(new Event("input",{bubbles:true}));
+        }
+        renderBookmarks();
+        $("bookmark-status").textContent="Removed "+item.name+".";
+      } catch (error) { $("bookmark-status").textContent=error.message; }
+    };
+    row.append(remove);
+    list.append(row);
+  }
+  const source = $("bookmark-source");
+  const candidates = ["destination","origin"].map(field=>[field,saveCandidate(field)]).filter(([,item])=>item);
+  source.replaceChildren();
+  for (const [field] of candidates) {
+    source.add(new Option(field==="destination" ? "Destination" : watchId!==null ? "Current GPS position" : "Starting point",field));
+  }
+  source.disabled = !candidates.length;
+  $("bookmark-name").disabled = !candidates.length;
+  $("bookmark-form").querySelector("button").disabled = !candidates.length;
+  source.onchange = () => {
+    const selected = candidates.find(([field])=>field===source.value)?.[1];
+    $("bookmark-address").textContent = selected?.label || "Choose a place from the trip suggestions or use your location, then reopen Saved places.";
+  };
+  source.onchange();
+  $("bookmark-form").onsubmit = event=>{
+    event.preventDefault();
+    const selected = candidates.find(([field])=>field===source.value)?.[1];
+    if (!selected) return;
+    const name = $("bookmark-name").value.trim();
+    try {
+      bookmarks.save(name,selected.label,selected.point);
+      $("bookmark-name").value="";
+      renderBookmarks();
+      $("bookmark-status").textContent = "Saved “"+name+"”. Type it in either trip field.";
+    } catch (error) { $("bookmark-status").textContent=error.message; }
+  };
+}
+$("bookmarks").onclick = () => {
+  closeSuggestions();
+  $("bookmark-status").textContent="";
+  renderBookmarks();
+  $("places-dialog").showModal();
+};
+$("close-places").onclick = ()=>$("places-dialog").close();
+renderBookmarks();
+
 function showMessage(text, isError = false) {
   $("message").textContent = text;
   $("message").classList.toggle("error", isError);
@@ -84,6 +210,17 @@ function loadMap(key) {
   document.head.appendChild(script);
 }
 
+async function mapKey(action, key) {
+  if (!["localhost", "127.0.0.1"].includes(location.hostname)) throw Error("Local server only");
+  const result = await fetchJSON("/api/map-key", {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({action, key}),
+  }, 3000);
+  return result.key;
+}
+
+let serverKey = "";
+let keyWrite = Promise.resolve();
 window.initializeMap = function () {
   map = new google.maps.Map($("map"), {
     center: { lat: 39.5, lng: -98.35 },
@@ -92,34 +229,51 @@ window.initializeMap = function () {
     streetViewControl: false,
     fullscreenControl: true,
   });
-  new google.maps.TrafficLayer().setMap(map);
+  map.addListener?.("idle",updateNearby);
+  const traffic = new google.maps.TrafficLayer();
+  traffic.setMap(map);
+  const toggle = $("traffic");
+  toggle.disabled = false;
+  toggle.lastChild.textContent = "Traffic on";
+  toggle.onclick = () => {
+    const on = toggle.getAttribute("aria-pressed") !== "true";
+    traffic.setMap(on ? map : null);
+    toggle.setAttribute("aria-pressed", String(on));
+    toggle.lastChild.textContent = on ? "Traffic on" : "Traffic off";
+  };
   $("map-placeholder").hidden = true;
   $("map-placeholder").style.display = "none";
-  let keySaved = true;
-  if (pendingKey) {
-    try {
-      localStorage.setItem(KEY_STORAGE, pendingKey);
-      sessionStorage.removeItem(KEY_STORAGE);
-    } catch (error) {
-      keySaved = false;
-    }
-    pendingKey = "";
-    $("api-key").value = "";
-  }
+  const key = pendingKey;
+  pendingKey = "";
+  $("api-key").value = "";
   $("remove-key").hidden = false;
   if (position) updatePositionMarker();
-  showMessage(keySaved
-    ? "Map ready. Enter your trip details to find routes."
-    : "Map ready, but your browser could not save the key. You may need to enter it again.", !keySaved);
+  if (previewField) previewBookmark(previewField,bookmarks.find($(previewField).value));
+  showMessage("Map ready. Enter your trip details to find routes.");
+  if (!key || mapsAuthFailed) return;
+  keyWrite = (async () => {
+    try {
+      if (key !== serverKey) await mapKey("save", key);
+      serverKey = key;
+      try { localStorage.removeItem(KEY_STORAGE); } catch {}
+    } catch {
+      try {
+        localStorage.setItem(KEY_STORAGE, key);
+        showMessage("Key saved only in this browser. Restart server.py to enable shared storage.");
+      } catch {
+        showMessage("Map ready, but your key could not be saved.", true);
+      }
+    }
+    try { sessionStorage.removeItem(KEY_STORAGE); } catch {}
+  })();
 };
 
 window.gm_authFailure = function () {
   mapsAuthFailed = true;
   map = null;
-  localStorage.removeItem(KEY_STORAGE);
-  sessionStorage.removeItem(KEY_STORAGE);
+  try { sessionStorage.removeItem(KEY_STORAGE); } catch {}
   pendingKey = "";
-  $("remove-key").hidden = true;
+  $("remove-key").hidden = false;
   $("map-placeholder").hidden = false;
   $("map-placeholder").style.display = "grid";
   $("key-form").querySelector("button").disabled = false;
@@ -137,15 +291,28 @@ $("key-form").addEventListener("submit", (event) => {
   }
   loadMap(key);
 });
-const savedKey = sessionStorage.getItem(KEY_STORAGE) || localStorage.getItem(KEY_STORAGE);
-if (savedKey) {
-  $("remove-key").hidden = false;
-  loadMap(savedKey);
+async function restoreKey() {
+  const button = $("key-form").querySelector("button");
+  button.disabled = true;
+  try { serverKey = await mapKey("read"); } catch {}
+  let key = serverKey;
+  try { key = sessionStorage.getItem(KEY_STORAGE) || key || localStorage.getItem(KEY_STORAGE); } catch {}
+  button.disabled = false;
+  if (key) {
+    $("remove-key").hidden = false;
+    loadMap(key);
+  }
 }
+restoreKey();
 
-$("remove-key").addEventListener("click", () => {
-  localStorage.removeItem(KEY_STORAGE);
-  sessionStorage.removeItem(KEY_STORAGE);
+$("remove-key").addEventListener("click", async () => {
+  await keyWrite;
+  try { localStorage.removeItem(KEY_STORAGE); } catch {}
+  try { sessionStorage.removeItem(KEY_STORAGE); } catch {}
+  try { await mapKey("remove"); } catch {
+    showMessage("Browser copy cleared. Could not confirm removal from the local server.", true);
+    return;
+  }
   location.reload();
 });
 
@@ -174,12 +341,13 @@ function stopTracking() {
   $("location-button").querySelector("span").textContent = "Use my location";
   $("tracking-status").textContent = "LOCATION OFF";
   $("origin").disabled = false;
-  $("origin").placeholder = "Enter a U.S. starting point";
+  $("origin").placeholder = "Business, landmark or address";
   if (previousOrigin) {
     $("origin").value = previousOrigin.value;
     $("origin-accuracy").textContent = previousOrigin.accuracy;
     previousOrigin = null;
   }
+  updateNearby();
 }
 
 async function findLocationAddress(point) {
@@ -213,6 +381,7 @@ async function fillCurrentLocation(point, version) {
     $("origin").value = label;
     $("origin-accuracy").textContent = "Nearby mapped address; routes use your live GPS position.";
     locationReady = true;
+    updateNearby();
     if (!busy) showMessage("Location found. Enter a U.S. destination and find routes.");
   } catch (error) {
     if (version !== trackingVersion) return;
@@ -233,6 +402,7 @@ $("location-button").addEventListener("click", () => {
   }
   tripVersion++;
   trackingVersion++;
+  if (previewField==="origin") clearBookmarkPin();
   previousOrigin = { value: $("origin").value, accuracy: $("origin-accuracy").textContent };
   locationReady = false;
   locationLookupStarted = false;
@@ -245,6 +415,7 @@ $("location-button").addEventListener("click", () => {
   $("origin").disabled = true;
   $("origin").value = "";
   $("origin").placeholder = "Finding your location...";
+  updateNearby();
   $("origin-accuracy").textContent = "";
   showMessage("Waiting for your location. Please allow location access.");
   watchId = navigator.geolocation.watchPosition(
@@ -326,6 +497,10 @@ async function selectSuggestion(index) {
   let selected = suggestions[index];
   const field = suggestionField;
   if (!selected || !field) return;
+  if (selected.bookmark) {
+    useBookmark(field,selected.bookmark);
+    return;
+  }
   if (selected.needsHouseCheck) {
     closeSuggestions();
     suggestionField = field;
@@ -377,6 +552,7 @@ function setActiveSuggestion(index) {
 }
 
 function houseAddressParts(address) {
+  if (/^7\s+eleven\b/i.test(address)) return null;
   const match = address.match(/^\s*(\d+[a-z]?)\s+(.+)$/i);
   if (!match || !/[a-z]/i.test(match[2])) return null;
   const zip = match[2].match(/\b(\d{5})(?:-\d{4})?\b/)?.[1] || null;
@@ -477,14 +653,101 @@ async function lookupCensus(address, signal) {
   });
 }
 
+function searchCenter(field) {
+  if (field==="destination" && locationReady && position) return {...position,source:"your location"};
+  const other = field==="destination" ? "origin" : "destination";
+  const point = bookmarks.find($(other).value)?.point || geocodeCache.get($(other).value.trim().toLowerCase());
+  if (point) return {...point,source:field==="destination" ? "your start" : "your destination"};
+  if (map?.getZoom?.()>=10) {
+    const center = map.getCenter()?.toJSON();
+    if (center) return {...center,source:"map center"};
+  }
+  return null;
+}
+
+function updateNearby() {
+  const anchor = searchCenter("destination");
+  $("nearby").hidden = !anchor;
+  $("search-area").textContent = anchor ? "Find places near "+anchor.source : "";
+}
+
+$("nearby").addEventListener("click",event=>{
+  const term = event.target.dataset.search;
+  if (!term) return;
+  const target = $("destination");
+  target.focus();
+  target.value = term;
+  target.dispatchEvent(new Event("input",{bubbles:true}));
+});
+
+const placeCache = new Map();
+async function searchPlaces(query, field, signal, anchor=searchCenter(field)) {
+  const request = placeRequest(query,anchor,US_COUNTRIES);
+  const url = (request.category ? PHOTON_REVERSE : PHOTON)+"?"+request.params;
+  let features = placeCache.get(url);
+  if (!features) {
+    const response = await fetch(url,{signal});
+    if (!response.ok) throw Error("Place search unavailable");
+    features = (await response.json()).features;
+    if (!Array.isArray(features)) throw Error("Invalid place response");
+    if (placeCache.size>=30) placeCache.delete(placeCache.keys().next().value);
+    placeCache.set(url,features);
+  }
+  return placeSuggestions(features,request,anchor,US_COUNTRIES,distanceMeters);
+}
+
+function displaySuggestions(field, items) {
+  suggestions = items;
+  const list = $(field+"-suggestions");
+  list.replaceChildren();
+  items.forEach((item,index)=>{
+    const option = document.createElement("li");
+    option.id = field+"-option-"+index;
+    option.setAttribute("role","option");
+    option.setAttribute("aria-selected","false");
+    if (item.name) {
+      const name = document.createElement("strong");
+      name.textContent = item.name;
+      option.append(name);
+      if (item.distance!=null) {
+        const distance = document.createElement("span");
+        distance.textContent = item.distance<0.1 ? "<0.1 mi" : item.distance.toFixed(1)+" mi";
+        option.append(distance);
+      }
+      const address = document.createElement("small");
+      address.textContent = item.address;
+      option.append(address);
+    } else {
+      option.textContent = item.label+(item.needsHouseCheck ? " (street match · check house number)" :
+        item.point.approximate ? " (approximate · U.S. Census)" : "");
+    }
+    option.addEventListener("pointerdown",event=>event.preventDefault());
+    option.addEventListener("click",()=>selectSuggestion(index));
+    list.append(option);
+  });
+  list.hidden = !items.length;
+  $(field).setAttribute("aria-expanded",String(Boolean(items.length)));
+}
+
 async function loadSuggestions(field, query, version) {
   if (version !== suggestionVersion) return;
   const controller = new AbortController();
   suggestionController = controller;
   lastSuggestionTime = Date.now();
   const timeout = setTimeout(() => controller.abort(), 10000);
-  $(`${field}-suggestion-status`).textContent = "Looking up addresses...";
+  const status = $(field+"-suggestion-status");
+  status.textContent = "Searching places and addresses…";
   try {
+    if (!houseAddressParts(query)) {
+      const anchor = searchCenter(field);
+      const items = await searchPlaces(query,field,controller.signal,anchor);
+      if (version !== suggestionVersion) return;
+      displaySuggestions(field,items);
+      status.textContent = items.length
+        ? items.length+" matches"+(anchor ? " · straight-line miles from "+anchor.source : " · Add a city for local results")
+        : "No U.S. matches. Try the business name with its city or ZIP.";
+      return;
+    }
     const params = new URLSearchParams({ q: query, limit: "5" });
     US_COUNTRIES.forEach((country) => params.append("countrycode", country.toUpperCase()));
     const photonRequest = fetch(`${PHOTON}?${params}`, { signal: controller.signal }).then(async (response) => {
@@ -526,21 +789,7 @@ async function loadSuggestions(field, query, version) {
       suggestions = await findStreetCandidates(query, requestedAddress, controller.signal);
       if (version !== suggestionVersion) return;
     }
-    const list = $(`${field}-suggestions`);
-    suggestions.forEach((suggestion, index) => {
-      const option = document.createElement("li");
-      option.id = `${field}-option-${index}`;
-      option.setAttribute("role", "option");
-      option.setAttribute("aria-selected", "false");
-      option.textContent = suggestion.needsHouseCheck
-        ? `${suggestion.label} (street match · check house number)`
-        : suggestion.point.approximate ? `${suggestion.label} (approximate · U.S. Census)` : suggestion.label;
-      option.addEventListener("pointerdown", (event) => event.preventDefault());
-      option.addEventListener("click", () => selectSuggestion(index));
-      list.append(option);
-    });
-    list.hidden = suggestions.length === 0;
-    $(field).setAttribute("aria-expanded", String(suggestions.length > 0));
+    displaySuggestions(field,suggestions);
     const unavailable = photon.status === "rejected" || census.status === "rejected";
     $(`${field}-suggestion-status`).textContent = suggestions.length
       ? `${suggestions.length} suggestions available. Use the arrow keys to select.${suggestions[0].needsHouseCheck ? " Select a street to check the house number." : ""}${unavailable ? " Some address services are unavailable." : ""}`
@@ -550,7 +799,7 @@ async function loadSuggestions(field, query, version) {
           : "No U.S. suggestions found. Check the house number and address.";
   } catch (error) {
     if (version === suggestionVersion) {
-      $(`${field}-suggestion-status`).textContent = "Address suggestions unavailable. You can still enter the full address.";
+      $(`${field}-suggestion-status`).textContent = "Place search unavailable. Try a full address or retry shortly.";
     }
   } finally {
     clearTimeout(timeout);
@@ -564,15 +813,29 @@ async function loadSuggestions(field, query, version) {
     closeSuggestions();
     $(`${field}-accuracy`).textContent = "";
     const query = input.value.trim();
+    if (previewField===field) clearBookmarkPin();
     if (!query || input.disabled) return;
+    const saved = bookmarks.find(query);
+    if (saved) {
+      previewBookmark(field,saved);
+      return;
+    }
     suggestionField = field;
-    if (/^\d+[a-z]?$/i.test(query)) {
+    const matches = bookmarks.matches(query);
+    if (matches.length) {
+      displaySuggestions(field,matches.slice(0,8).map(item=>({
+        name:"★ "+item.name, address:item.label, bookmark:item,
+      })));
+      $(field+"-suggestion-status").textContent = "Saved places · Keep typing to narrow your search.";
+      return;
+    }
+    if (/^\d+[a-z]?$/i.test(query) && !/^\d{5}$/.test(query)) {
       $(`${field}-suggestion-status`).textContent = "Add a street, city and state abbreviation or ZIP code to find a house number.";
       return;
     }
-    if (query.length < 3) return;
+    if (query.length < 2) return;
     const version = suggestionVersion;
-    const wait = Math.max(600, lastSuggestionTime + 1100 - Date.now());
+    const wait = Math.max(300, lastSuggestionTime + 800 - Date.now());
     suggestionTimer = setTimeout(() => loadSuggestions(field, query, version), wait);
   });
   input.addEventListener("keydown", (event) => {
@@ -586,9 +849,9 @@ async function loadSuggestions(field, query, version) {
         ? (change > 0 ? 0 : suggestions.length - 1)
         : (activeSuggestion + change + suggestions.length) % suggestions.length;
       setActiveSuggestion(index);
-    } else if (event.key === "Enter" && suggestionField === field && activeSuggestion >= 0) {
+    } else if (event.key === "Enter" && suggestionField === field && suggestions.length) {
       event.preventDefault();
-      selectSuggestion(activeSuggestion);
+      selectSuggestion(Math.max(0,activeSuggestion));
     }
   });
   input.addEventListener("blur", () => {
@@ -596,13 +859,31 @@ async function loadSuggestions(field, query, version) {
   });
 });
 
+async function confirmPlace(field, query, version, anchor=searchCenter(field)) {
+  if (bookmarks.find(query) || houseAddressParts(query) || geocodeCache.has(query.toLowerCase())) return false;
+  const items = await searchPlaces(query,field,AbortSignal.timeout(8000),anchor).catch(()=>[]);
+  if (version!==tripVersion) return true;
+  const category = placeRequest(query,anchor,US_COUNTRIES).category;
+  if (category && !items.length) throw Error("No nearby matches. Try a business name or add a city.");
+  if (!category && !items[0]?.business) return false;
+  closeSuggestions();
+  $(field).focus();
+  suggestionField = field;
+  displaySuggestions(field,items);
+  $(field+"-suggestion-status").textContent = "Choose a location to confirm the branch.";
+  showMessage("Select the business location, then find routes.");
+  return true;
+}
+
 async function geocode(address) {
+  const saved = bookmarks.find(address);
+  if (saved) return saved.point;
   const key = address.trim().toLowerCase();
   if (geocodeCache.has(key)) return geocodeCache.get(key);
   const wait = Math.max(0, nextGeocodeTime - Date.now());
   if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
   nextGeocodeTime = Date.now() + 1100;
-  const params = new URLSearchParams({ q: address, format: "jsonv2", limit: "1", addressdetails: "1" });
+  const params = new URLSearchParams({ q: address, countrycodes:[...US_COUNTRIES].join(","), format: "jsonv2", limit: "1", addressdetails: "1" });
   const results = await fetchJSON(`${NOMINATIM}?${params}`);
   if (!Array.isArray(results)) throw new Error("Address lookup returned invalid data.");
   const country = String(results[0]?.address?.country_code || "").toLowerCase();
@@ -625,7 +906,7 @@ async function geocode(address) {
       return matches[0].point;
     }
   }
-  if (!results.length || !exactHouse) throw new Error("House number or U.S. address not found. Include the city and state or ZIP code.");
+  if (!results.length || !exactHouse) throw new Error("Place or address not found. Try adding the city or ZIP and select a suggestion.");
   if (!country) throw new Error("Could not verify that the address is in the U.S.");
   const point = { lat: Number(results[0].lat), lng: Number(results[0].lon) };
   if (!Number.isFinite(point.lat) || !Number.isFinite(point.lng)) {
@@ -660,26 +941,35 @@ function sampleRoute(coordinates) {
   return samples;
 }
 
+let roadCache;
 async function getHazardCounts(routes) {
   const samples = routes.map((route) => sampleRoute(route.geometry.coordinates));
   const queries = samples.flat().map((point) =>
     `nwr(around:${SAMPLE_RADIUS},${point.lat.toFixed(5)},${point.lng.toFixed(5)})["hazard"];`,
   );
-  const query = `[out:json][timeout:20];(${queries.join("")});out center;`;
+  const samplesByTime = routes.map(route=>driveSamples(route,SAMPLE_COUNT));
+  const ids = [...new Set(samplesByTime.flat().flatMap(s=>s.nodes || []))];
+  const roads = ids.length ? `node(id:${ids.join(",")});way(bn)["highway"];out body;` : "";
+  const query = `[out:json][timeout:20];(${queries.join("")});out center;${roads}`;
+  if (roadCache?.query === query && Date.now()-roadCache.time < 300000) return roadCache;
   const data = await fetchJSON(`${OVERPASS}?${new URLSearchParams({ data: query })}`, {}, 30000);
   if (!Array.isArray(data.elements) || data.remark) {
     throw new Error(data.remark || "Invalid hazard data");
   }
-  return samples.map((routeSamples) => data.elements.filter((element) => {
+  const ways = data.elements.filter(e=>e.type==="way" && e.nodes);
+  const hazards = [...new Map(data.elements.filter(e=>e.tags?.hazard != null && (e.center || e.type==="node"))
+    .map(e=>[e.type+e.id,e])).values()];
+  const tags = samplesByTime.map(s=>matchRoads(s,ways));
+  const counts = samples.map((routeSamples) => hazards.filter((element) => {
     const point = element.type === "node" ? element : element.center;
     return point && Number.isFinite(point.lat) && Number.isFinite(point.lon) &&
       routeSamples.some((sample) => distanceMeters(sample, { lat: point.lat, lng: point.lon }) <= SAMPLE_RADIUS);
   }).length);
+  roadCache = {counts,tags,query,time:Date.now()};
+  return roadCache;
 }
 
-function chooseLabels(routes, counts) {
-  const fastest = routes.reduce((best, route, index) =>
-    route.duration < routes[best].duration ? index : best, 0);
+function chooseLabels(routes, counts, fastest) {
   const labels = routes.map(() => []);
   labels[fastest].push("Fastest");
   if (counts && Math.max(...counts) > Math.min(...counts)) {
@@ -690,42 +980,21 @@ function chooseLabels(routes, counts) {
   return labels;
 }
 
-function distanceToSegment(point, a, b) {
-  const scale = Math.cos(point.lat * Math.PI / 180);
-  const ax = (a[0] - point.lng) * scale, ay = a[1] - point.lat;
-  const bx = (b[0] - point.lng) * scale, by = b[1] - point.lat;
-  const dx = bx - ax, dy = by - ay;
-  const length = dx * dx + dy * dy;
-  const t = length ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / length)) : 0;
-  return Math.hypot(ax + t * dx, ay + t * dy) * 111195;
-}
-
-function nearSamples(samples, geometry) {
-  if (!geometry || !Array.isArray(geometry.coordinates)) return false;
-  const lines = geometry.type === "Point" ? [[geometry.coordinates]]
-    : geometry.type === "LineString" ? [geometry.coordinates]
-      : geometry.type === "MultiLineString" ? geometry.coordinates : [];
-  return lines.some((line) => Array.isArray(line) && line.some((point, index) => {
-    if (!Array.isArray(point) || !Number.isFinite(point[0]) || !Number.isFinite(point[1])) return false;
-    const previous = line[index - 1];
-    return samples.some((sample) => index && Array.isArray(previous) &&
-      Number.isFinite(previous[0]) && Number.isFinite(previous[1])
-      ? distanceToSegment(sample, previous, point) <= SAMPLE_RADIUS
-      : distanceMeters(sample, { lng: point[0], lat: point[1] }) <= SAMPLE_RADIUS);
-  }));
-}
-
 async function loadRouteData(routes) {
+  const local = routes.some(r => routeCorridor(r.geometry.coordinates, SAMPLE_RADIUS, [-122.46,47.48,-122.22,47.75]));
   const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 19);
   const query = new URLSearchParams({
     "$select": "offense_date,offense_category,latitude,longitude",
-    "$where": `offense_date >= "${since}"`,
+    "$where": `offense_date >= '${since}'`,
     "$order": "offense_date DESC",
     "$limit": "10001",
   });
   const samples = routes.map((route) => sampleRoute(route.geometry.coordinates));
   const points = samples.flat();
+  const departure = Date.now();
   const weatherQuery = new URLSearchParams({
+    hourly: "weather_code,temperature_2m,visibility,wind_gusts_10m,is_day,precipitation_probability",
+    forecast_hours: Math.min(168,Math.ceil(Math.max(...routes.map(r=>r.duration))/3600)+3),
     latitude: points.map((point) => point.lat.toFixed(5)).join(","),
     longitude: points.map((point) => point.lng.toFixed(5)).join(","),
     current: "temperature_2m,weather_code,wind_speed_10m",
@@ -745,15 +1014,19 @@ async function loadRouteData(routes) {
   });
   const [sources, alerts] = await Promise.all([
     Promise.allSettled([
-      fetchJSON("/api/work-zones", {}, 20000),
-      fetchJSON(`${SEATTLE_CRIME}?${query}`, {}, 20000),
+      routes.some(r=>routeCorridor(r.geometry.coordinates,SAMPLE_RADIUS,[-125,45.5,-116.8,49.1]))
+        ? fetchJSON("/api/work-zones", {}, 20000) : null,
+      local ? fetchJSON(`${SEATTLE_CRIME}?${query}`, {}, 20000) : null,
+      local ? loadCrashes(fetchJSON) : null,
+      local ? fetchJSON(boundaryURL) : null,
+      loadSoutheast(routes, fetchJSON),
       fetchJSON(`${WEATHER}?${weatherQuery}`, {}, 20000),
     ]),
     Promise.allSettled([...alertRequests.values()]),
   ]);
-  const [workZones, crime, weather] = sources;
+  const [workZones, crime, crashes, boundary, southeast, weather] = sources;
   const alertResults = new Map([...alertRequests.keys()].map((key, index) => [key, alerts[index]]));
-  return { workZones, crime, since: since.slice(0, 10), weather, alertPoints, alertResults };
+  return { departure, workZones, crime, crashes, boundary, southeast:southeast.value, weather, alertPoints, alertResults };
 }
 
 function weatherDescription(code) {
@@ -769,7 +1042,7 @@ function weatherDescription(code) {
   return descriptions[code] || null;
 }
 
-function weatherLines(data, index) {
+function weatherLines(data, index, metrics, route) {
   const lines = [];
   const weather = data.weather.status === "fulfilled" && Array.isArray(data.weather.value)
     ? data.weather.value.slice(index * SAMPLE_COUNT, (index + 1) * SAMPLE_COUNT) : [];
@@ -798,6 +1071,17 @@ function weatherLines(data, index) {
     const properties = feature.properties || {};
     if (properties.event) alerts.set(feature.id || properties.id || `${properties.event}:${properties.expires}`, properties);
   }));
+  metrics.alertNames = [...new Set([...alerts.values()].map(alert => alert.event))];
+  if (available.length === 3) {
+    metrics.alerts = alerts.size;
+    const multipliers = {Extreme:3, Severe:2, Moderate:1, Minor:0.5};
+    metrics.alertLoad = [...alerts.values()].reduce((n,a)=>n+(multipliers[a.severity] ?? 1),0);
+  }
+  lines.push(...forecastProfile(weather,driveSamples(route,SAMPLE_COUNT),data.departure,metrics));
+  if (valid.length === SAMPLE_COUNT) {
+    metrics.weather = valid.filter(e => e.current.weather_code >= 45).length;
+    lines.push(`Fog or precipitation: ${metrics.weather}/${SAMPLE_COUNT} samples.`);
+  }
   const descriptions = [...alerts.values()].slice(0, 4).map((alert) =>
     `${alert.event}${alert.expires && Number.isFinite(Date.parse(alert.expires)) ? ` (expires ${new Date(alert.expires).toLocaleString()})` : ""}`);
   lines.push(available.length
@@ -806,56 +1090,55 @@ function weatherLines(data, index) {
   return lines;
 }
 
-function routeDataLines(route, data, index) {
-  const samples = sampleRoute(route.geometry.coordinates);
-  const nearWashington = samples.some((point) =>
-    point.lat >= 45.5 && point.lat <= 49.1 && point.lng >= -125 && point.lng <= -116.8);
-  const nearSeattle = samples.some((point) =>
-    point.lat >= 47.48 && point.lat <= 47.75 && point.lng >= -122.46 && point.lng <= -122.22);
+function routeDataLines(route, data, index, metrics) {
+  const path = route.geometry.coordinates;
+  const nearWashington = routeCorridor(path, SAMPLE_RADIUS, [-125, 45.5, -116.8, 49.1]);
+  const nearSeattle = routeCorridor(path, SAMPLE_RADIUS, [-122.46, 47.48, -122.22, 47.75]);
   const lines = [];
   if (!nearWashington) {
-    lines.push("WA work zones: unavailable near these samples (Washington only).");
+    lines.push("WA work zones: unavailable along this route (Washington only).");
   } else if (data.workZones.status === "fulfilled" && Array.isArray(data.workZones.value.features)) {
     const feed = data.workZones.value;
     const updated = Date.parse(feed.feed_info?.update_date);
     if (Number.isFinite(updated) && Date.now() - updated < 48 * 60 * 60 * 1000 && updated <= Date.now() + 300000) {
       const active = feed.features.filter((feature) =>
-        feature.properties?.event_status === "active" && nearSamples(samples, feature.geometry));
+        feature.properties?.event_status === "active" && nearWashington.nearGeometry(feature.geometry ?? {}));
+      if (path.every(([x,y])=>x>=-125 && x<=-116.8 && y>=45.5 && y<=49.1)) metrics.workZones = active.length;
+      metrics.nearbyWork = active.length;
       const descriptions = active.slice(0, 3).map((feature) =>
         feature.properties?.core_details?.description || "No description provided");
-      lines.push(`WA state work zones near samples: ${active.length}${descriptions.length ? ` — ${descriptions.join("; ")}` : ""}. Feed updated ${new Date(updated).toLocaleString()}.`);
+      lines.push(`WA state work zones near route: ${active.length}${descriptions.length ? ` — ${descriptions.join("; ")}` : ""}. Feed updated ${new Date(updated).toLocaleString()}.`);
     } else {
       lines.push("WA work zones: unavailable (feed timestamp missing or stale).");
     }
   } else {
     lines.push("WA work zones: unavailable.");
   }
-  if (!nearSeattle) {
-    lines.push("Seattle police reports: unavailable near these samples (Seattle only).");
-  } else if (data.crime.status === "fulfilled" && Array.isArray(data.crime.value)) {
-    const incidents = data.crime.value;
-    const matches = incidents.filter((incident) => {
-      const lat = Number(incident.latitude), lng = Number(incident.longitude);
-      return incident.latitude && incident.longitude && Number.isFinite(lat) && Number.isFinite(lng) &&
-        samples.some((sample) => distanceMeters(sample, { lat, lng }) <= SAMPLE_RADIUS);
-    });
-    const categories = new Map();
-    matches.forEach((incident) => {
-      const category = incident.offense_category || "Unspecified category";
-      categories.set(category, (categories.get(category) || 0) + 1);
-    });
-    const summary = [...categories.entries()].sort((a, b) => b[1] - a[1])
-      .slice(0, 3).map(([category, count]) => `${category}: ${count}`).join("; ");
-    lines.push(`Seattle police offense records near samples since ${data.since}: ${matches.length}${incidents.length >= 10001 ? " (partial: result limit reached)" : ""}${summary ? ` — ${summary}` : ""}. Coverage of this route is not verified.`);
+  if (nearSeattle) {
+    const covered = insideArea(path, data.boundary.value);
+    for (const key of ["crashes", "offenses"]) {
+      const rows = key === "crashes" ? data.crashes.value : data.crime.value;
+      const result = localRecords(rows, key, nearSeattle, covered);
+      metrics[key] = result.value;
+      if (key==="crashes") metrics.severe = result.severe;
+      lines.unshift(result.text);
+    }
   } else {
-    lines.push("Seattle police reports: unavailable.");
+    lines.unshift(...southeastLines(path, data.southeast, metrics, SAMPLE_RADIUS));
   }
-  lines.push("Crash history: unavailable.");
-  lines.push(...weatherLines(data, index));
+  if (route.legs?.length && route.legs.every(leg => Array.isArray(leg.steps) && leg.steps.length)) {
+    const steps = route.legs.flatMap(leg => leg.steps);
+    metrics.turns = steps.filter(step => ["turn","merge","fork","on ramp","off ramp","roundabout","rotary"].includes(step.maneuver?.type)).length;
+    lines.push(`Turns, ramps, forks and merges: ${metrics.turns} · ${steps.filter(step => step.maneuver?.type === "turn" && step.maneuver.modifier?.includes("left")).length} left turns.`);
+  }
+  lines.push(...roadProfile(route,metrics));
+  lines.push(...weatherLines(data, index, metrics, route));
+  lines.push(...roadTags(data.tags?.[index],metrics,metrics.daylight));
   return lines;
 }
 
 function drawRoutes(routes) {
+  clearBookmarkPin();
   routeLines.forEach((line) => line.setMap(null));
   routeMarkers.forEach((marker) => marker.setMap(null));
   const bounds = new google.maps.LatLngBounds();
@@ -874,9 +1157,10 @@ function drawRoutes(routes) {
       label: index === 0 ? "A" : "B",
       title: index === 0 ? "Route start" : "Route destination",
     }));
+  $("fit").hidden = false;
+  $("fit").onclick = () => map.fitBounds(bounds,60);
   map.fitBounds(bounds, 60);
-  selectRoute(routes.reduce((best, route, index) =>
-    route.duration < routes[best].duration ? index : best, 0));
+
 }
 
 function selectRoute(index) {
@@ -889,6 +1173,11 @@ function selectRoute(index) {
   document.querySelectorAll(".route-card").forEach((card, i) => {
     card.classList.toggle("selected", i === index);
     card.setAttribute("aria-pressed", String(i === index));
+  });
+  $("matrix").querySelectorAll("[data-route]").forEach(cell => {
+    const active = Number(cell.dataset.route) === index;
+    cell.classList.toggle("active", active);
+    if (cell.firstElementChild) cell.firstElementChild.setAttribute("aria-pressed", String(active));
   });
   renderDirections(currentRoutes[index]);
 }
@@ -941,11 +1230,171 @@ function renderDirections(route) {
   });
 }
 
+$("swap").onclick = () => {
+  if ($("origin").disabled || watchId !== null) {
+    showMessage("Stop location tracking before swapping stops.", true);
+    return;
+  }
+  const a = $("origin"), b = $("destination");
+  const accuracy = [$("origin-accuracy").textContent, $("destination-accuracy").textContent];
+  [a.value, b.value] = [b.value, a.value];
+  for (const field of [a,b]) field.dispatchEvent(new Event("input", {bubbles:true}));
+  closeSuggestions();
+  [$("destination-accuracy").textContent, $("origin-accuracy").textContent] = accuracy;
+};
+
+$("priority").addEventListener("change", () => {
+  $("budget").hidden = $("priority").value !== "score";
+});
+
+function buildMatrix(metrics, scores) {
+  $("compare").hidden = metrics.length < 2;
+  const table = document.createElement("table");
+  const header = table.createTHead().insertRow();
+  header.append(document.createElement("th"));
+  metrics.forEach((_,i) => {
+    const cell = document.createElement("th");
+    cell.scope = "col";
+    cell.dataset.route = i;
+    const button = document.createElement("button");
+    button.textContent = "Route "+(i+1);
+    button.onclick = () => selectRoute(i);
+    cell.append(button);
+    header.append(cell);
+  });
+  const body = table.createTBody();
+  const fields = [
+    ["Score / 10", (_,i) => scores[i]?.toFixed(1)],
+    ["Minutes", r => Math.max(1,Math.round(r.duration/60))],
+    ["Miles", r => (r.distance/1609.344).toFixed(1)],
+    [metrics.some(r => r.fatalOnly) ? "Fatal crashes" : "Crashes", r => r.crashes],
+    ["Offenses", r => r.offenses], ["Alerts", r => r.alerts],
+    ["Work zones", r => r.workZones],
+    ["Wet or foggy¹", r => r.weather], ["Hazards", r => r.hazards],
+    ["Turns & merges", r => r.turns],
+    ["Left turns", r => r.left], ["Junctions",r=>r.junctions],
+    ["Bends",r=>r.bends], ["55+ mph est.",r=>r.fastShare==null?null:Math.round(r.fastShare*100)+"%"],
+    ["After dark",r=>r.night==null?null:Math.round(r.night*100)+"%"],
+    ["Gusts (mph)",r=>r.gust==null?null:Math.round(r.gust)],
+    ["Visibility (mi)",r=>r.visibility?.toFixed(1)],
+    ["Crashes / mi",r=>r.crashes==null || !r.distance ? null : (r.crashes*1609.344/r.distance).toFixed(2)],
+    ["Offenses / mi",r=>r.offenses==null || !r.distance ? null : (r.offenses*1609.344/r.distance).toFixed(2)],
+  ];
+  for (const [label, read] of fields) {
+    const row = body.insertRow();
+    const heading = document.createElement("th");
+    heading.scope = "row";
+    heading.textContent = label;
+    row.append(heading);
+    metrics.forEach((item,i) => {
+      const cell = row.insertCell();
+      cell.dataset.route = i;
+      cell.textContent = read(item,i) ?? "—";
+    });
+  }
+  $("matrix").replaceChildren(table,"— Unavailable · ¹ Samples with fog or precipitation out of 12.");
+}
+
+function scoreDetails(safety, index) {
+  const panel = document.createElement("details");
+  panel.className = "disclosure score-details";
+  const summary = document.createElement("summary");
+  summary.textContent = "How Route "+(index+1)+" was scored";
+  panel.append(summary);
+  const raw = safety.raw[index];
+  if (safety.scores.length>1 && raw!==null) {
+    const compare = document.createElement("label");
+    compare.textContent = "Point differences vs ";
+    const select = document.createElement("select");
+    safety.scores.forEach((score,i)=>{
+      if (i!==index) select.add(new Option("Route "+(i+1),String(i)));
+    });
+    const explanation = document.createElement("p");
+    select.onchange = () => {
+      const changes = differences(safety,index,Number(select.value));
+      explanation.textContent = changes.length ? changes.map(({label,delta})=>
+        label+" "+(delta>0?"+":"−")+(Math.abs(delta)<0.005?"<0.01":Math.abs(delta).toFixed(2))
+      ).join(" · ")+". Positive values favor this route." : "No differences in the scored factors.";
+    };
+    select.onchange();
+    compare.append(select);
+    panel.append(compare,explanation);
+  }
+  for (const part of safety.breakdowns[index]) {
+    const line = document.createElement("div");
+    const label = document.createElement("span");
+    const points = document.createElement("strong");
+    const count = Number.isFinite(part.count) ? Number(part.count.toFixed(3)) : "Unavailable";
+    label.textContent = part.label+" · "+count;
+    if (part.shared) {
+      const formula = document.createElement("small");
+      formula.textContent = `9 × ${part.weight}/${Number(safety.total.toFixed(2))} × ${count}/(${count} + ${part.scale})`;
+      if (part.detail) {
+        const detail = document.createElement("small");
+        detail.textContent = part.detail;
+        label.append(detail);
+      }
+      label.append(formula);
+    }
+    if (!part.shared) {
+      label.textContent = part.label+" · "+count;
+      const note = document.createElement("small");
+      note.textContent = Number.isFinite(part.count) ? "Excluded because another route lacks data" : "Missing data";
+      label.append(note);
+    }
+    points.textContent = raw === null ? "—" : part.deduction === 0 ? "0.00" :
+      part.deduction < 0.005 ? "<0.01 off" : "−"+part.deduction.toFixed(2);
+    line.append(label,points);
+    panel.append(line);
+  }
+  const total = document.createElement("p");
+  total.textContent = raw === null ? "No score calculated." :
+    `10 − ${(10-raw).toFixed(3)} = ${raw.toFixed(3)} before display rounding. Each count is divided by the count plus its scale, then weighted. Missing factors use half their maximum deduction on every route.`;
+  if (raw !== null && safety.uncertainty) {
+    total.textContent += ` Varying only those missing factors from maximum to zero deductions gives ${(raw-safety.uncertainty).toFixed(1)}–${(raw+safety.uncertainty).toFixed(1)}. This is a sensitivity check, not a probability range.`;
+  }
+  if (safety.omitted.length) total.textContent += " Optional inputs without shared coverage: "+safety.omitted.join(", ")+".";
+  panel.append(total);
+  return panel;
+}
+
+function tripTimeline(route, timeline, tags, index) {
+  const panel = document.createElement("details");
+  panel.className = "disclosure timeline";
+  const summary = document.createElement("summary");
+  summary.textContent = "Route "+(index+1)+" · Forecast along the drive";
+  panel.append(summary);
+  const list = document.createElement("ol");
+  timeline.forEach((point,i) => {
+    const item = document.createElement("li");
+    const title = document.createElement("strong");
+    const miles = route.distance/1609.344*i/(timeline.length-1);
+    const stage = i === 0 ? "Start" : i === timeline.length-1 ? "Arrival" : miles.toFixed(1)+" mi";
+    const road = tags?.[i]?.name || tags?.[i]?.ref;
+    title.textContent = [stage,"+"+Math.round(point.seconds/60)+" min",road,point.peak ? "Peak weather burden" : ""].filter(Boolean).join(" · ");
+    const text = document.createElement("div");
+    text.textContent = [
+      point.day ? "Daylight" : "Dark", weatherDescription(point.code) || "Unknown",
+      Math.round(point.temp)+" °F", point.probability+"% precipitation chance",
+      "Gusts "+Math.round(point.gust)+" mph", (point.visibility/1609.344).toFixed(1)+" mi visibility",
+    ].join(" · ");
+    item.append(title,text);
+    list.append(item);
+  });
+  panel.append(list);
+  return panel;
+}
+
 function renderRoutes(routes, counts, routeData) {
-  const labels = chooseLabels(routes, counts);
+  const fastest = fastestIndex(routes);
+  const labels = chooseLabels(routes, counts, fastest);
   const list = $("route-list");
   list.replaceChildren();
   $("results-empty").hidden = true;
+  const metrics = routes.map((r,i) => ({duration:r.duration, distance:r.distance, hazards:counts?.[i]}));
+  const detailsByRoute = routes.map((r,i) => routeDataLines(r, routeData, i, metrics[i]));
+  const safety = safetyScores(metrics);
+  buildMatrix(metrics, safety.scores);
   routes.forEach((route, index) => {
     const button = document.createElement("button");
     button.type = "button";
@@ -965,33 +1414,104 @@ function renderRoutes(routes, counts, routeData) {
     const hazards = document.createElement("span");
     hazards.textContent = counts ? `${counts[index]} sampled ${counts[index] === 1 ? "hazard" : "hazards"}` : "Hazards unavailable";
     bottom.append(details, hazards);
-    button.append(top, bottom);
+    const score = document.createElement("div");
+    score.className = "safety-score";
+    const value = document.createElement("strong");
+    const rating = safety.scores[index];
+    value.textContent = rating === null ? "Safety score unavailable" : `Safety score · ${rating.toFixed(1)}/10`;
+    const coverage = document.createElement("span");
+    coverage.textContent = `${safety.used.length} of ${safety.used.length+safety.missing.length} factors`;
+    score.append(value, coverage);
+    const explanation = document.createElement("div");
+    explanation.className = "score-note";
+    explanation.textContent = scoreReason(safety,index);
+    const adjustment = safety.breakdowns[index].filter(p => !p.shared)
+      .reduce((sum,p) => sum+p.deduction,0);
+    if (rating !== null && adjustment) explanation.textContent += " Shared missing-data deduction: −"+adjustment.toFixed(2)+".";
+    explanation.textContent += " Experimental, not a safety prediction.";
+    button.append(top, score, explanation, bottom);
+    const warnings = [...metrics[index].alertNames];
+    if (metrics[index].nearbyWork) warnings.push("Nearby work zones: "+metrics[index].nearbyWork);
+    if (metrics[index].frozen) warnings.push("Possible snow or freezing conditions");
+    if (metrics[index].visibility < 1) warnings.push("Forecast visibility under one mile");
+    if (warnings.length) {
+      const warning = document.createElement("div");
+      warning.className = "route-warning";
+      warning.textContent = warnings.join(" · ");
+      button.append(warning);
+    }
+    const group = document.createElement("div");
+    group.className = "route-group";
+    group.append(button, scoreDetails(safety,index));
+    if (metrics[index].timeline) {
+      group.append(tripTimeline(route,metrics[index].timeline,routeData.tags?.[index],index));
+    }
     if (routeData) {
       const evidence = document.createElement("div");
       evidence.className = "route-data";
-      routeDataLines(route, routeData, index).forEach((text) => {
+      const lines = detailsByRoute[index];
+      if (index !== fastest) lines.unshift(compareRoute(routes, index, fastest, counts));
+      lines.forEach((text) => {
         const line = document.createElement("div");
         line.textContent = text;
         evidence.append(line);
       });
-      button.append(evidence);
+      const disclosure = document.createElement("details");
+      disclosure.className = "disclosure";
+      const summary = document.createElement("summary");
+      summary.textContent = "Route "+(index+1)+" conditions and history";
+      disclosure.append(summary, evidence);
+      group.append(disclosure);
     }
     button.addEventListener("click", () => selectRoute(index));
-    list.append(button);
+    list.append(group);
   });
   const note = $("results-note");
-  note.hidden = false;
-  note.textContent = counts
-    ? Math.max(...counts) > Math.min(...counts)
-      ? "Counts cover only 12 sampled points per route. Fewer mapped hazards does not mean safer; data may be missing. Estimates exclude live traffic."
-      : "Sampled hazard counts do not distinguish these routes. This is not evidence that any route is safe, so safety comparisons are unavailable. Estimates exclude live traffic."
-    : "Hazard data could not be loaded; safety comparisons are unavailable. Estimates exclude live traffic.";
+  $("method").hidden = false;
+  note.textContent = "Hazards cover 12 samples. Estimates exclude live traffic. Crash and police records are approximate and may be redacted or delayed. Nearby counts are not adjusted for traffic volume or reporting differences.";
   if (routeData) {
-    note.textContent += " Work zones and police records are checked only near the same 12 samples (within about 500 feet), not the entire route. Work zones cover Washington state roads; police reports cover Seattle only, not the rest of the route. Reports can be delayed, incomplete, or imprecise. No records does not mean safe, and the routing service may not avoid closures.";
-    note.textContent += " Weather is a current model estimate at sampled points, not a forecast for your arrival time. NWS alerts are checked only at three points and may miss flooding or other hazards between them. Conditions and alerts can change; refresh and consult official sources before traveling.";
+    note.textContent += " Crashes, work zones and police records are checked within about 500 feet of the route in each coverage area. Nearby records may relate to other streets. Work zones cover Washington state roads; police reports cover Atlanta and Seattle only. Southeast crash data covers fatal crashes in 2023–2024. Reports can be delayed, incomplete, or imprecise. No records does not mean safe, and the routing service may not avoid closures.";
+    note.textContent += " Hourly weather uses estimated passage times for departure now. Timing excludes traffic and stops. Current conditions are used when forecasts are incomplete. NWS alerts are checked only at three points and may miss flooding or other hazards between them. Conditions and alerts can change; refresh and consult official sources before traveling.";
   }
   $("refresh-button").hidden = false;
   drawRoutes(routes);
+  const priority = $("priority");
+  function applyPriority() {
+    const mode = priority.value;
+    const scoreMode = mode === "score";
+    const minutes = Number($("budget").querySelector(":checked").value);
+    const choice = scoreMode ? scoreChoice(routes,safety.scores,minutes) : rank(metrics,mode);
+    const {winner,tied,keys=[],missing=[]} = choice;
+    const chosen = tied.length ? tied[fastestIndex(tied.map(i => routes[i]))] : fastest;
+    const summary = $("ranking");
+    summary.hidden = false;
+    const title = document.createElement("strong");
+    title.textContent = routes.length === 1 ? "Only one route returned" :
+      winner !== null ? `Route ${winner+1} · Best match` :
+      !tied.length ? "Insufficient data · fastest shown" : "Tie · quickest matching route shown";
+    const reason = document.createElement("div");
+    reason.textContent = chosen === fastest ? "Fastest estimate" : compareRoute(routes,chosen,fastest,counts);
+    if (scoreMode && tied.length) {
+      reason.textContent += ` · ${safety.scores[chosen].toFixed(1)}/10 · ${choice.eligible.length} of ${routes.length} within limit`;
+    }
+    if (missing.length) reason.textContent += " · Unavailable: "+missing.map(k=>names[k]).join(", ");
+    summary.replaceChildren(title, reason);
+    const factors = keys.map(k => names[k]+" ×"+choice.weights[k]).join(", ");
+    $("weights").textContent = (mode==="balanced" ? "Balanced uses 75% experimental score penalty and 25% estimated time relative to the longest option. Small differences can be rounding." : scoreMode ? "Highest displayed score within the extra time allowed. Ties favor speed." :
+      factors ? "Each factor is divided by its highest route value. Lower totals win. Weights: "+factors+"." : "No shared factors.") +
+      " Open each score for its exact weights. Missing core inputs use a midpoint across routes. Additional road and forecast factors require shared coverage.";
+    list.querySelectorAll(".route-badge").forEach((badge,i) => {
+      if (scoreMode && tied.length && !choice.eligible.includes(i)) {
+        badge.textContent = "Over time limit";
+        return;
+      }
+      badge.textContent = [...(winner === i ? ["Best match"] : []), ...labels[i]].join(" · ") || "Alternative";
+    });
+    selectRoute(chosen);
+  }
+  priority.onchange = applyPriority;
+  $("budget").onchange = applyPriority;
+  applyPriority();
 }
 
 async function findRoutes(isRefresh = false) {
@@ -1024,10 +1544,14 @@ async function findRoutes(isRefresh = false) {
   const requestVersion = tripVersion;
   try {
     if (start) await findLocationAddress(start);
+    if (!start && await confirmPlace("origin",originText,requestVersion)) return;
     const origin = start || await geocode(originText);
+    if (requestVersion !== tripVersion) return;
+    updateNearby();
+    if (await confirmPlace("destination",destinationText,requestVersion,origin)) return;
     const destination = await geocode(destinationText);
     const coordinates = `${origin.lng},${origin.lat};${destination.lng},${destination.lat}`;
-    const data = await fetchJSON(`${OSRM}${coordinates}?alternatives=true&overview=full&geometries=geojson&steps=true`);
+    const data = await fetchJSON(`${OSRM}${coordinates}?alternatives=true&overview=full&geometries=geojson&steps=true&annotations=nodes,distance,duration`);
     if (data.code !== "Ok" || !Array.isArray(data.routes) || !data.routes.length) {
       throw new Error(data.message || "No driving routes were found.");
     }
@@ -1037,11 +1561,12 @@ async function findRoutes(isRefresh = false) {
       route.geometry.coordinates.every((point) => Array.isArray(point) && point.length >= 2 &&
         Number.isFinite(point[0]) && Number.isFinite(point[1])));
     if (!routes.length) throw new Error("The route service returned invalid route data.");
-    showMessage("Routes found. Checking sampled OpenStreetMap hazards...");
-    let counts = null;
+    showMessage("Checking hazards, weather and local history...");
+    const evidence = loadRouteData(routes);
+    let counts = null, tags = null;
     let hazardError = "";
     try {
-      counts = await getHazardCounts(routes);
+      ({counts,tags} = await getHazardCounts(routes));
     } catch (error) {
       hazardError = error.name === "AbortError" ? "The hazard request timed out." : error.message;
     }
@@ -1050,7 +1575,8 @@ async function findRoutes(isRefresh = false) {
       return;
     }
     showMessage("Routes found. Checking weather and local records...");
-    const routeData = await loadRouteData(routes);
+    const routeData = await evidence;
+    routeData.tags = tags;
     if (requestVersion !== tripVersion) {
       showMessage("Trip details changed. Find routes again to update the map.");
       return;
@@ -1088,5 +1614,6 @@ $("refresh-button").addEventListener("click", () => findRoutes(true));
   tripVersion++;
   routeFromLocation = false;
   $("refresh-button").hidden = true;
+  updateNearby();
   if (currentRoutes.length) showMessage("Trip details changed. The displayed routes are from the previous search.");
 }));

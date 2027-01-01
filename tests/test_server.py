@@ -1,5 +1,7 @@
 import json
 import threading
+import tempfile
+from pathlib import Path
 import unittest
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
@@ -22,6 +24,30 @@ class CensusEndpointTests(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
         cls.thread.join()
+
+    def test_key_storage(self):
+        url = self.url.replace("/census", "/map-key")
+        origin = url.split("/api")[0]
+
+        def call(action, source=origin):
+            headers = {"Content-Type": "application/json", "Origin": source}
+            data = json.dumps({"action": action, "key": "test-key"}).encode()
+            with urlopen(Request(url, data=data, headers=headers), timeout=5) as response:
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+                return json.load(response)["key"]
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config" / "maps-key"
+            with patch("server.KEY_FILE", path):
+                self.assertEqual(call("read"), "")
+                call("save")
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(call("read"), "test-key")
+                with self.assertRaises(HTTPError) as error:
+                    call("remove", "https://example.com")
+                self.assertEqual(error.exception.code, 403)
+                call("remove")
+                self.assertFalse(path.exists())
 
     def request(self, body):
         request = Request(self.url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
